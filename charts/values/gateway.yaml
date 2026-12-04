@@ -1,0 +1,27 @@
+image:
+  repository: gateway
+  tag: latest
+  pullPolicy: Always
+
+service:
+  type: ClusterIP
+  port: 8080
+
+ingress:
+  enabled: true
+  path: /api
+  pathType: Prefix
+  ingressClassName: nginx
+
+env:
+  FLIGHT_SERVICE_URL: http://flight-service:8060
+  TICKET_SERVICE_URL: http://ticket-service:8070
+  BONUS_SERVICE_URL: http://bonus-service:8050
+
+resources:
+  limits:
+    cpu: 500m
+    memory: 256Mi
+  requests:
+    cpu: 100m
+    memory: 128Mi

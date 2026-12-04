@@ -1,11 +1,11 @@
 name: GitHub Classroom Workflow
 on:
   push:
-    branches:
-      - master
+    branches: [master]
   pull_request:
-    branches:
-      - master
+    branches: [master]
+  workflow_dispatch:
+
 jobs:
   build:
     name: Autograding
@@ -17,19 +17,108 @@ jobs:
 
       - uses: docker/setup-buildx-action@v2
 
-      # TODO build and run unit tests
+      - uses: azure/setup-kubectl@v3
 
-      - name: Build images
+      - uses: azure/setup-helm@v3
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # 1. Сборка и публикация образов в Docker Hub
+      - name: Build and push images
         timeout-minutes: 10
-        run: docker compose build --push
+        run: |
+          export DOCKERHUB_USERNAME=${{ secrets.DOCKERHUB_USERNAME }}
+          docker compose build
+          docker compose push
 
-      # TODO deploy to k8s with liveness and readyness probes
+      # 2. Доступ к кластеру: ставим yc и авторизуемся ключом сервисного аккаунта
+      - name: Install yc CLI
+        run: |
+          curl -sSL https://storage.yandexcloud.net/yandexcloud-yc/install.sh | bash
+          echo "$HOME/yandex-cloud/bin" >> $GITHUB_PATH
 
-      - name: Wait before services are ready
-        run: kubectl wait -n test -l app.kubernetes.io/name=gateway pod --for=condition=Ready --timeout 3m
-      
-      # TODO setup parameters in classroom/autograding.json
-      
+      - name: Configure Yandex Cloud access
+        run: |
+          echo "${{ secrets.YC_SA_KEY_B64 }}" | base64 -d > /tmp/sa-key.json
+          yc config profile create default || true
+          yc config set service-account-key /tmp/sa-key.json
+          yc config set cloud-id b1g275014qeanmoeg3ij
+          yc config set folder-id b1g6dek8l7777b82l3uk
+          yc config set compute-default-zone ru-central1-a
+          yc managed-kubernetes cluster get-credentials --name rsoi-cluster --external --force
+          kubectl get nodes
+
+      # 3. Ingress Controller + PostgreSQL
+      - name: Install Ingress Controller
+        run: |
+          helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
+          helm repo update
+          helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx \
+            --namespace ingress-nginx --create-namespace --wait --timeout 5m
+
+      - name: Deploy PostgreSQL
+        run: |
+          helm repo add bitnami https://charts.bitnami.com/bitnami
+          helm repo update
+          helm upgrade --install postgresql bitnami/postgresql \
+            -f charts/values/postgres-helm.yaml \
+            --namespace test --create-namespace --wait --timeout 5m
+
+      # 4. Деплой каждого сервиса одним универсальным chart
+      - name: Deploy services
+        run: |
+          for svc in flight-service ticket-service bonus-service gateway; do
+            helm upgrade --install "$svc" ./charts/microservice \
+              -f "charts/values/${svc}.yaml" \
+              --set image.repository="${{ secrets.DOCKERHUB_USERNAME }}/${svc}" \
+              --namespace test --wait
+          done
+
+      # 5. Перезапуск подов, чтобы подхватились свежие образы latest и создалась схема БД
+      - name: Restart services
+        run: kubectl rollout restart deployment -n test
+
+      # 6. Ожидание готовности
+      - name: Wait for services
+        run: |
+          # ждём rollout deployment'ов, а не конкретные поды:
+          # при рестарте старые поды удаляются и kubectl wait падает с NotFound
+          for svc in gateway flight-service ticket-service bonus-service; do
+            kubectl rollout status deployment/$svc -n test --timeout=5m
+          done
+
+      # 6. Ждём внешний IP Ingress и подставляем его в Postman baseUrl
+      - name: Set test base URL
+        run: |
+          for i in $(seq 1 30); do
+            IP=$(kubectl get service ingress-nginx-controller -n ingress-nginx \
+                   -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+            [ -n "$IP" ] && break
+            echo "waiting for ingress IP... ($i)"
+            sleep 10
+          done
+          echo "Ingress IP: $IP"
+          python3 - "$IP" <<'PY'
+          import json, sys
+          ip = sys.argv[1]
+          with open('v1/postman/environment.json') as f:
+              data = json.load(f)
+          for v in data['values']:
+              if v['key'] == 'baseUrl':
+                  v['value'] = f'http://{ip}'
+          with open('v1/postman/environment.json', 'w') as f:
+              json.dump(data, f, ensure_ascii=False, indent=4)
+          print('baseUrl =', f'http://{ip}')
+          PY
+
+      # 7. Прогон тестов (autograding)
+      - name: Install Newman
+        run: npm install -g newman
+
       - name: Autograding
         uses: education/autograding@v1
         continue-on-error: true

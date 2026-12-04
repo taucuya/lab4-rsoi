@@ -1,0 +1,62 @@
+services:
+  postgres:
+    image: library/postgres:13
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: "postgres"
+      POSTGRES_DB: postgres
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./postgres/:/docker-entrypoint-initdb.d/
+    ports:
+      - "5432:5432"
+
+  gateway:
+    build: ./gateway
+    image: ${DOCKERHUB_USERNAME:-local}/gateway:latest
+    ports:
+      - "8080:8080"
+    environment:
+      FLIGHT_SERVICE_URL: "http://flight:8060"
+      TICKET_SERVICE_URL: "http://ticket:8070"
+      BONUS_SERVICE_URL: "http://bonus:8050"
+    depends_on:
+      - flight
+      - ticket
+      - bonus
+
+  flight:
+    build: ./flight-service
+    image: ${DOCKERHUB_USERNAME:-local}/flight-service:latest
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: program
+      DB_PASSWORD: test
+    depends_on:
+      - postgres
+
+  ticket:
+    build: ./ticket-service
+    image: ${DOCKERHUB_USERNAME:-local}/ticket-service:latest
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: program
+      DB_PASSWORD: test
+    depends_on:
+      - postgres
+
+  bonus:
+    build: ./bonus-service
+    image: ${DOCKERHUB_USERNAME:-local}/bonus-service:latest
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: program
+      DB_PASSWORD: test
+    depends_on:
+      - postgres
+
+volumes:
+  db-data:

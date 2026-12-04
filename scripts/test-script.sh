@@ -40,6 +40,12 @@ step() {
 
   kubectl scale deployment "$deployment" -n "$namespace" --replicas "$replicas" 
 
+  # После масштабирования вверх ждём, пока под реально станет Ready,
+  # иначе первый запрос newman уйдёт в ещё стартующий сервис.
+  if [[ "$replicas" -eq 1 ]]; then
+    kubectl rollout status deployment "$deployment" -n "$namespace" --timeout=180s
+  fi
+
   newman run \
     --delay-request=100 \
     --folder=step"$step" \
